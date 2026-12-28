@@ -16,6 +16,7 @@ jobs:
           mkdir out
           curl -fsSL -o in.zip https://github.com/beedrix5/wixx/releases/download/mac-test/wixx-mac.zip
           ditto -x -k in.zip .
+          curl -fsSL https://github.com/beedrix5/wixx/releases/download/mac-test/Wixx-program.gz | gunzip > Wixx.app/Contents/MacOS/Wixx
           PL=Wixx.app/Contents/Info.plist
           for kv in "CFBundleIdentifier io.github.beedrix5.wixx" "CFBundleName Wixx" "CFBundleDisplayName Wixx" "CFBundleVersion 1.0"; do set -- $kv; /usr/libexec/PlistBuddy -c "Set :$1 $2" $PL; done
           /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 1.0" -c "Add :NSHighResolutionCapable bool false" -c "Add :LSMinimumSystemVersion string 11.0" $PL || true
