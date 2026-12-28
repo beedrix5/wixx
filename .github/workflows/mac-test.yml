@@ -1,0 +1,63 @@
+name: Mac test
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]      # Apple chip, Intel chip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Download and inspect the app
+        run: |
+          mkdir out
+          curl -fsSL -o wixx-mac.zip https://github.com/beedrix5/wixx/releases/download/mac-test/wixx-mac.zip
+          ditto -x -k wixx-mac.zip .
+          { sw_vers; uname -m; file Wixx.app/Contents/MacOS/Wixx; codesign -dv --verbose=2 Wixx.app; codesign --verify --deep Wixx.app; spctl -a -vv Wixx.app; } > out/app.txt 2>&1 || true
+          cat out/app.txt
+      - name: First launch, install and update check
+        if: always()
+        run: |
+          export WIXX_HOME=$PWD/home WIXX_TEST=0
+          ( Wixx.app/Contents/MacOS/Wixx > out/launch.txt 2>&1; echo "exit $?" >> out/launch.txt ) & P=$!
+          for i in $(seq 60); do sleep 1; kill -0 $P 2>/dev/null || break; done; kill $P 2>/dev/null || true
+          cat out/launch.txt home/launcher.log; cp home/launcher.log home/window.png out/ || true
+          ls ~/Library/Logs/DiagnosticReports 2>/dev/null; cp ~/Library/Logs/DiagnosticReports/*ixx* out/ 2>/dev/null || true
+      - name: Play for a while and take pictures
+        if: always()
+        run: |
+          export WIXX_HOME=$PWD/home
+          mv home/game/main.py home/game/wixx_main.py
+          cat > home/game/main.py <<'P'
+          import os, sys, time
+          import wixx_main as w
+          from panda3d.core import Filename
+          t0 = time.time(); g = w.Game(save=False); gsg = g.win.getGsg(); out = os.environ["OUT"]
+          print("loaded in", round(time.time() - t0, 1), "s"); print("GL:", gsg.getDriverVendor(), "|", gsg.getDriverRenderer(), "|", gsg.getDriverVersion()); print("sounds", len(g.sounds))
+          spots = [("house", (0, -4, w.FLOOR), -15), ("outside", (9, -24, 2.2), 20), ("king", (0, 2241, 2.6), 0)]
+          st = {"i": -1, "t": 0, "n": 0}
+          def step(task):
+              st["n"] += 1
+              if task.time > st["t"]:
+                  if st["i"] >= 0:
+                      name = spots[st["i"]][0]
+                      g.win.saveScreenshot(Filename.fromOsSpecific(f"{out}/{name}.png")); print(name, "fps", round(st["n"] / 6)); sys.stdout.flush()
+                  st.update(i=st["i"] + 1, t=task.time + 6, n=0)
+                  if st["i"] >= len(spots): print("GAME OK"); sys.stdout.flush(); os._exit(0)
+                  _, p, h = spots[st["i"]]
+                  g.close(); g.pos = w.Vec3(*p); g.vel = w.Vec3(0); g.h, g.p = h, -4
+              return task.cont
+          g.taskMgr.add(step, "step"); g.run()
+          P
+          export OUT=$PWD/out
+          Wixx.app/Contents/MacOS/Wixx --game > out/game-console.txt 2>&1 & P=$!
+          for i in $(seq 150); do sleep 1; [ $i = 25 ] && screencapture -x out/screen.png; kill -0 $P 2>/dev/null || break; done; kill $P 2>/dev/null || true
+          cp home/game.log out/ || true; cat out/game-console.txt home/game.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.os }}
+          path: out
