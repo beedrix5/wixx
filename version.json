@@ -1,0 +1,15 @@
+{
+ "version": 5,
+ "launcher": 1,
+ "notes": [
+  "Groundwork for sharing Wixx on itch.io",
+  "Wixx has its own icon in the taskbar",
+  "3 portal worlds, 6 new hands and a boss fight"
+ ],
+ "files": {
+  "main.py": "f502ac8d16d28cb42bb736ac6a7f320c54d1bc706f177e844c238e6d77248035",
+  "world.py": "6845bf640f2fb7ffd54d682b1dec728b03dd2ed6f4a098dc57022c87945515b1",
+  "engine.py": "011329d2ae41111c10a1f5d3104cbc724c3ed243bd41a717353f845652fd78d4",
+  "data.py": "86baeeeef12788a96a659e45c0a8ee2419c7357ece420ac727bd2cbe7a3a582b"
+ }
+}
