@@ -19,8 +19,91 @@ jobs:
           PL=Wixx.app/Contents/Info.plist
           for kv in "CFBundleIdentifier io.github.beedrix5.wixx" "CFBundleName Wixx" "CFBundleDisplayName Wixx" "CFBundleVersion 1.0"; do set -- $kv; /usr/libexec/PlistBuddy -c "Set :$1 $2" $PL; done
           /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 1.0" -c "Add :NSHighResolutionCapable bool false" -c "Add :LSMinimumSystemVersion string 11.0" $PL || true
-          find Wixx.app/Contents -type f \( -name "*.dylib" -o -name "*.so" \) -exec codesign --force -s - {} \;
-          codesign --force --deep -s - Wixx.app
+          cat > fixmac.py <<'P'
+          """Make a Panda3D universal Mac program signable.
+          The packager leaves the frozen modules after both chip versions, where codesign refuses them. This moves them into the
+          first (Intel) part, as the tail of its string table, on a 16 KB boundary. Both parts are told the new place.
+            fixmac.py fix <program>     fixmac.py check <program>   (check: run after signing)"""
+          import struct, sys
+          PAGE = 16384
+          up = lambda n, a=PAGE: (n + a - 1) // a * a
+
+
+          def parts(d):
+              assert struct.unpack_from(">I", d)[0] == 0xCAFEBABE, "not a universal program"
+              return [struct.unpack_from(">IIIII", d, 8 + 20 * i) for i in range(struct.unpack_from(">I", d, 4)[0])]
+
+
+          def commands(d):
+              p = 32
+              for _ in range(struct.unpack_from("<I", d, 16)[0]):
+                  c, s = struct.unpack_from("<II", d, p)
+                  yield c, p
+                  p += s
+
+
+          def header(d):
+              """Position, blob offset and blob size of the 'blobinfo' variable in one part."""
+              segs, sym = [], None
+              for c, p in commands(d):
+                  if c == 0x19: segs.append(struct.unpack_from("<QQQQ", d, p + 24))
+                  if c == 0x02: sym = struct.unpack_from("<IIII", d, p + 8)
+              symoff, n, stroff, _ = sym
+              for i in range(n):
+                  strx, _, _, _, val = struct.unpack_from("<IBBHQ", d, symoff + 16 * i)
+                  if d[stroff + strx:stroff + strx + 10] == b"_blobinfo\0":
+                      for va, vs, fo, fs in segs:
+                          if va <= val < va + vs and fs:
+                              pos = val - va + fo
+                              return (pos, *struct.unpack_from("<QQ", d, pos))
+              raise SystemExit("blobinfo not found")
+
+
+          def fix(path):
+              d = open(path, "rb").read()
+              (c1, s1, o1, n1, _), (c2, s2, o2, n2, _) = parts(d)
+              intel, arm = bytearray(d[o1:o1 + n1]), bytearray(d[o2:o2 + n2])
+              pi, off, size = header(intel); pa, off2, size2 = header(arm)
+              assert (off, size) == (off2, size2) and off + size == len(d) and off >= o2 + n2, "unexpected layout"
+              blob = d[off:]
+              start = up(o1 + n1)
+              intel += b"\0" * (start - o1 - n1) + blob
+              intel += b"\0" * (-len(intel) % 16)
+              for c, p in commands(intel):
+                  if c == 0x02:
+                      stroff, strsize = struct.unpack_from("<II", intel, p + 16)
+                      assert stroff + strsize == n1, "string table is not last"
+                      struct.pack_into("<I", intel, p + 20, len(intel) - stroff)
+                  if c == 0x19 and intel[p + 8:p + 24].rstrip(b"\0") == b"__LINKEDIT":
+                      fo, fs = struct.unpack_from("<QQ", intel, p + 40)
+                      assert fo + fs == n1, "__LINKEDIT is not last"
+                      struct.pack_into("<Q", intel, p + 32, up(len(intel) - fo))
+                      struct.pack_into("<Q", intel, p + 48, len(intel) - fo)
+                  assert c != 0x1D, "Intel part already signed"
+              struct.pack_into("<Q", intel, pi, start); struct.pack_into("<Q", arm, pa, start)
+              at = up(o1 + len(intel))
+              out = bytearray(struct.pack(">II", 0xCAFEBABE, 2) + struct.pack(">IIIII", c1, s1, o1, len(intel), 14) + struct.pack(">IIIII", c2, s2, at, len(arm), 14))
+              out += b"\0" * (o1 - len(out)) + intel
+              out += b"\0" * (at - len(out)) + arm
+              assert out[start:start + size] == blob
+              open(path, "wb").write(out)
+              print("moved", size, "bytes from", off, "to", start)
+
+
+          def check(path):
+              d = open(path, "rb").read()
+              import hashlib
+              for c, _, o, n, _ in parts(d):
+                  _, off, size = header(d[o:o + n])
+                  print("chip", hex(c), "part at", o, "data at", off, "aligned", off % PAGE == 0, "sha", hashlib.sha256(d[off:off + size]).hexdigest()[:16])
+
+
+          {"fix": fix, "check": check}[sys.argv[1]](sys.argv[2])
+          P
+          python3 fixmac.py fix Wixx.app/Contents/MacOS/Wixx
+          find Wixx.app/Contents/Frameworks -type f \( -name "*.dylib" -o -name "*.so" \) -exec codesign --force -s - {} \;
+          codesign --force -s - Wixx.app
+          python3 fixmac.py check Wixx.app/Contents/MacOS/Wixx
           ditto -c -k --keepParent Wixx.app out/wixx-mac.zip
           rm -rf Wixx.app; ditto -x -k out/wixx-mac.zip .        # test exactly what players get
           { sw_vers; uname -m; codesign -dv --verbose=2 Wixx.app; codesign --verify --deep --strict Wixx.app && echo "SIGNATURE OK"; } > out/app.txt 2>&1 || true
